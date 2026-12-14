@@ -552,3 +552,46 @@ def test_notes_list_each_author_once(
         "- (**http**) retry reads (#10) - (493888f) - Hugo Haas, *Claude Sonnet 5.5*,"
         " *Claude*\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        ("", "::notice title=cog-bump::nothing to release"),
+        ("v1.3.0", "::notice title=cog-bump::new version: v1.3.0 (not pushed)"),
+    ],
+)
+def test_result_is_shown_as_a_notice(
+    tags: str,
+    expected: str,
+    repo: Path,
+    fake_cog: Path,
+    github_output: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("PUSH", "false")
+    monkeypatch.setenv("COG_FAKE_TAGS", tags)
+
+    assert cog_bump.main() == 0
+
+    assert expected in capsys.readouterr().out.splitlines()
+
+
+def test_notice_follows_a_successful_push(
+    repo: Path,
+    bare_remote: Path,
+    fake_cog: Path,
+    github_output: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("COG_FAKE_TAGS", "asyncgh-v0.6.0,repokit-v0.3.0")
+
+    assert cog_bump.main() == 0
+
+    assert (
+        "::notice title=cog-bump::new version: asyncgh-v0.6.0, repokit-v0.3.0"
+        in capsys.readouterr().out.splitlines()
+    )

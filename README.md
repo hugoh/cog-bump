@@ -5,6 +5,8 @@ using the bundled fleet `cog.toml` (`tag_prefix = "v"`, `disable_changelog`,
 `disable_bump_commit` → tag-only: no commit, no `CHANGELOG.md`), then pushes the
 new tag(s) by default. The `tag` / `tags` outputs are what cocogitto created, or
 empty when nothing was releasable.
+The result (the new tags, or "nothing to release") also shows as a notice on
+the workflow run's summary page.
 
 Expects the repo already checked out with full history (`fetch-depth: 0`).
 

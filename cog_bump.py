@@ -201,6 +201,11 @@ def write_output(name: str, value: str) -> None:
         fh.write(f"{name}<<{_OUTPUT_DELIMITER}\n{value}\n{_OUTPUT_DELIMITER}\n")
 
 
+def notice(message: str) -> None:
+    """Annotate the workflow run, so the result shows without opening the log."""
+    print(f"::notice title=cog-bump::{message}")
+
+
 def push_tags(tags: list[str], token: str) -> None:
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     if token and repo:
@@ -237,7 +242,7 @@ def main() -> int:
     new_tags = sorted(git_tags() - before)
 
     if not new_tags:
-        print("cog-bump: nothing to release")
+        notice("nothing to release")
         write_output("tag", "")
         write_output("tags", "")
         write_output("notes", "")
@@ -253,6 +258,8 @@ def main() -> int:
 
     if push:
         push_tags(new_tags, token)
+    suffix = "" if push else " (not pushed)"
+    notice(f"new version: {', '.join(new_tags)}{suffix}")
     return 0
 
 

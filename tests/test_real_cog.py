@@ -89,6 +89,28 @@ def test_explicit_level_promotes_a_released_commit(
     assert cog_bump.git_tags() == {"v0.1.0", "v1.0.0"}
 
 
+def test_rerun_does_not_repeat_an_explicit_level(
+    released: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("BUMP", "major")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    assert cog_bump.main() == 0
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    assert cog_bump.main() == 0
+    assert cog_bump.git_tags() == {"v0.1.0", "v1.0.0"}
+    assert "start a new run to force a major bump" in capsys.readouterr().out
+
+
+def test_rerun_still_releases_an_unreleased_commit(
+    released: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(released, "chore: b")
+    monkeypatch.setenv("BUMP", "minor")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    assert cog_bump.main() == 0
+    assert cog_bump.git_tags() == {"v0.1.0", "v0.2.0"}
+
+
 def test_untracked_file_is_an_error(released: Path) -> None:
     commit(released, "feat: b")
     (released / "stray").touch()

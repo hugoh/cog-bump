@@ -81,7 +81,9 @@ def test_nothing_to_release(
     assert cog_bump.main() == 0
 
     outputs = read_outputs(github_output)
-    assert outputs == {"tag": "", "tags": "", "notes": ""}
+    assert outputs == dict.fromkeys(
+        ("tag", "tags", "notes", "existing-tag", "existing-tags"), ""
+    )
 
 
 def test_single_tag(
@@ -96,6 +98,8 @@ def test_single_tag(
     outputs = read_outputs(github_output)
     assert outputs["tag"] == "v1.3.0"
     assert outputs["tags"] == "v1.3.0"
+    assert outputs["existing-tag"] == ""
+    assert outputs["existing-tags"] == ""
     assert outputs["notes"] == "## v1.3.0\n- feat: thing\n"
 
 
@@ -817,3 +821,31 @@ def test_push_is_all_or_nothing(repo: Path, bare_remote: Path) -> None:
         cog_bump.push_tags(["a-v0.1.0", "b-v0.1.0"], "")
 
     assert _remote_tags(bare_remote) == ["a-v0.1.0"]
+
+
+def test_existing_tags_on_head_are_reported(
+    repo: Path, fake_cog: Path, github_output: Path
+) -> None:
+    git("tag", "v0.8.0", cwd=repo)
+    _commit(repo, "feat: next")
+    for tag in ("v0.10.0", "v0.9.0", "v0", "nightly"):
+        git("tag", tag, cwd=repo)
+
+    assert cog_bump.main() == 0
+
+    outputs = read_outputs(github_output)
+    assert outputs["tag"] == ""
+    assert outputs["existing-tag"] == "v0.10.0"
+    assert outputs["existing-tags"] == "v0.9.0\nv0.10.0"
+
+
+def test_a_commit_released_by_a_later_tag_has_no_existing_tag(
+    repo: Path, fake_cog: Path, github_output: Path
+) -> None:
+    _commit(repo, "feat: next")
+    git("tag", "v0.1.0", cwd=repo)
+    git("checkout", "-q", "HEAD~1", cwd=repo)
+
+    assert cog_bump.main() == 0
+
+    assert read_outputs(github_output)["existing-tag"] == ""

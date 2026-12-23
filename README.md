@@ -18,8 +18,12 @@ without a tag.
 
 With `bump: auto`, a commit that a version tag already contains is not released
 again, so re-running a job is safe. An explicit `patch`, `minor` or `major`
-always creates a new version, for example to promote `v0.9.0` to `v1.0.0`;
-re-running such a job creates another one.
+creates a new version even so, for example to promote `v0.9.0` to `v1.0.0`, but
+not in a re-run, which would repeat it: start a new run instead.
+
+If a later step fails after the tag was pushed, a re-run creates no tag, but
+`existing-tag` / `existing-tags` report the version tags on `HEAD`. Use them to
+create a GitHub Release that is still missing.
 
 Before bumping, `cog check <latest-tag>..HEAD` validates every commit since the
 latest version tag (including monorepo package tags, which `--from-latest-tag`
@@ -65,11 +69,13 @@ whatever the commit types: from 0.0.0, cocogitto would otherwise release
 
 <!-- AUTO-DOC-OUTPUT:START - Do not remove or modify this section -->
 
-| OUTPUT |                                                                                                          DESCRIPTION                                                                                                          |
-|--------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| notes  | `cog changelog --at <tag>` output for the first created tag, grouped by conventional commit type. Empty when nothing was releasable, and always empty for a monorepo config: cocogitto's changelog isn't filtered by package. |
-|  tag   |                                                                               First tag cocogitto created, or empty when nothing was releasable                                                                               |
-|  tags  |                                                   All tags cocogitto created (newline-separated), empty when none. A monorepo `cog bump --auto` can create several at once.                                                   |
+|    OUTPUT     |                                                                                                          DESCRIPTION                                                                                                          |
+|---------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| existing-tag  |                                          Highest version tag already on HEAD when no tag was created, or empty. Lets a re-run finish a release that failed after the tag was pushed.                                          |
+| existing-tags |                                                          All version tags already on HEAD (newline-separated) when no tag was created. Use this one for a monorepo.                                                           |
+|     notes     | `cog changelog --at <tag>` output for the first created tag, grouped by conventional commit type. Empty when nothing was releasable, and always empty for a monorepo config: cocogitto's changelog isn't filtered by package. |
+|      tag      |                                                                               First tag cocogitto created, or empty when nothing was releasable                                                                               |
+|     tags      |                                                   All tags cocogitto created (newline-separated), empty when none. A monorepo `cog bump --auto` can create several at once.                                                   |
 
 <!-- AUTO-DOC-OUTPUT:END -->
 

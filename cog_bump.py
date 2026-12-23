@@ -23,8 +23,10 @@ parse would otherwise be silently dropped from the version calculation by ``cog
 bump``, which can under-bump a release, so this fails loudly instead: exit 1,
 no tags, nothing pushed.
 
-With ``BUMP=auto``, a HEAD that a version tag already contains is not released
-again, and a repo's first release is always 0.1.0, except for a monorepo
+With ``BUMP=auto``, or in a re-run of a workflow run, a HEAD that a version tag
+already contains is not released again; ``existing-tag`` and ``existing-tags``
+then report the version tags on HEAD itself, so that the caller can finish a
+release that failed after the push. With ``BUMP=auto``, a repo's first release is always 0.1.0, except for a monorepo
 config, which keeps ``--auto`` per package.
 """
 
@@ -76,6 +78,22 @@ def version_tag_pattern(settings: dict[str, Any]) -> re.Pattern[str]:
 def version_tags(settings: dict[str, Any], *args: str) -> set[str]:
     pattern = version_tag_pattern(settings)
     return {tag for tag in git_tags(*args) if pattern.fullmatch(tag)}
+
+
+def head_version_tags(settings: dict[str, Any]) -> list[str]:
+    """The version tags on HEAD itself, lowest version first."""
+    out = subprocess.run(
+        ["git", "tag", "--points-at", "HEAD", "--sort=version:refname"],
+        check=True,
+        text=True,
+        capture_output=True,
+    ).stdout
+    pattern = version_tag_pattern(settings)
+    return [tag for tag in out.splitlines() if pattern.fullmatch(tag)]
+
+
+def is_rerun() -> bool:
+    return int(os.environ.get("GITHUB_RUN_ATTEMPT") or 1) > 1
 
 
 def latest_version_tag(settings: dict[str, Any]) -> str | None:
@@ -338,11 +356,13 @@ def push_tags(tags: list[str], token: str) -> None:
         raise ReleaseError(f"pushing {', '.join(tags)} failed (see above)")
 
 
-def nothing_to_release(reason: str = "") -> int:
+def nothing_to_release(existing: list[str], reason: str = "") -> int:
     print(f"cog-bump: nothing to release{reason}")
     summary("💤", f"nothing to release{reason}")
     for name in ("tag", "tags", "notes"):
         write_output(name, "")
+    write_output("existing-tag", existing[-1] if existing else "")
+    write_output("existing-tags", "\n".join(existing))
     return 0
 
 
@@ -359,10 +379,15 @@ def release() -> int:
 
     # With no commit since the latest tag, `cog bump --auto` releases the
     # already released commits again. An explicit level is a request for a new
-    # version even so (e.g. to promote v0.9.0 to v1.0.0).
+    # version even so (e.g. to promote v0.9.0 to v1.0.0), but only once: a
+    # re-run would repeat it.
+    existing = head_version_tags(settings)
     released = version_tags(settings, "--contains", "HEAD")
-    if bump == "auto" and released:
-        return nothing_to_release(f": HEAD is already in {', '.join(sorted(released))}")
+    if released and (bump == "auto" or is_rerun()):
+        reason = f": HEAD is already in {', '.join(sorted(released))}"
+        if bump != "auto":
+            reason += f" (this is a re-run; start a new run to force a {bump} bump)"
+        return nothing_to_release(existing, reason)
 
     latest = latest_version_tag(settings)
     if not run_check(config, settings, latest):
@@ -377,11 +402,13 @@ def release() -> int:
     new_tags = sorted(git_tags() - before)
 
     if not new_tags:
-        return nothing_to_release()
+        return nothing_to_release(existing)
 
     print(f"cog-bump: created {', '.join(new_tags)}")
     write_output("tag", new_tags[0])
     write_output("tags", "\n".join(new_tags))
+    write_output("existing-tag", "")
+    write_output("existing-tags", "")
     # cocogitto's monorepo changelog isn't filtered by package, so a monorepo
     # builds its own notes (e.g. git-cliff --include-path).
     notes = "" if monorepo else changelog(config, new_tags[0])

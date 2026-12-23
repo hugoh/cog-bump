@@ -33,6 +33,16 @@ outputs:
       All tags cocogitto created (newline-separated), empty when none. A monorepo
       `cog bump --auto` can create several at once.
     value: ${{ steps.bump.outputs.tags }}
+  existing-tag:
+    description: >-
+      Highest version tag already on HEAD when no tag was created, or empty. Lets
+      a re-run finish a release that failed after the tag was pushed.
+    value: ${{ steps.bump.outputs.existing-tag }}
+  existing-tags:
+    description: >-
+      All version tags already on HEAD (newline-separated) when no tag was
+      created. Use this one for a monorepo.
+    value: ${{ steps.bump.outputs.existing-tags }}
   notes:
     description: >-
       `cog changelog --at <tag>` output for the first created tag, grouped by

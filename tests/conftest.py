@@ -15,9 +15,10 @@ def git(*args: str, cwd: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
-def no_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the tests out of the real job summary when they run in CI."""
+def no_workflow_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the CI run's own job summary and attempt number out of the tests."""
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GITHUB_RUN_ATTEMPT", raising=False)
 
 
 @pytest.fixture

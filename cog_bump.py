@@ -10,68 +10,134 @@ without argument plumbing:
     GH_TOKEN    token for the tag push               (default: unset)
 
 cocogitto is run with ``--config`` so a monorepo repo can supply its own
-``[monorepo.packages]`` table (``[packages]`` before cocogitto 7); ``cog bump --auto`` then tags every package whose files
-changed. Any tags that appear are reported (``tag`` = first, ``tags`` = all,
-newline-separated) via ``$GITHUB_OUTPUT`` and pushed.
+``[monorepo.packages]`` table; ``cog bump --auto`` then tags every package
+whose files changed. Any tags that appear are reported (``tag`` = first, ``tags`` = all,
+newline-separated) via ``$GITHUB_OUTPUT`` and pushed. The result is written as
+Markdown to ``$GITHUB_STEP_SUMMARY``.
 
 Before bumping, ``cog check <latest-tag>..HEAD`` validates every commit since
-the latest tag against Conventional Commits (the whole history when the repo
-has no tag yet). Commits whose subject is one of GitHub's own "Merge pull
-request ..." or "Merge branch ..." subjects are skipped.
+the latest version tag against Conventional Commits (the whole history when the
+repo has none yet). Commits whose subject is one of GitHub's own "Merge pull
+request ..." or "Merge branch ..." subjects are skipped. A commit that doesn't
+parse would otherwise be silently dropped from the version calculation by ``cog
+bump``, which can under-bump a release, so this fails loudly instead: exit 1,
+no tags, nothing pushed.
 
-A repo's first release (no tags yet) is always 0.1.0 with ``BUMP=auto``,
-except for a monorepo config, which keeps ``--auto`` per package. A commit that doesn't parse
-would otherwise just be silently skipped by ``cog bump`` (dropped from the
-version calculation without an error), which can under-bump a release, so
-this fails loudly instead: exit 1, no tags, nothing pushed.
+With ``BUMP=auto``, a HEAD that a version tag already contains is not released
+again, and a repo's first release is always 0.1.0, except for a monorepo
+config, which keeps ``--auto`` per package.
 """
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Any
 
 _OUTPUT_DELIMITER = "COG_BUMP_EOF"
 
 
-def git_tags() -> set[str]:
+_BUMPS = ("auto", "patch", "minor", "major")
+_SEMVER = (
+    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?"
+)
+
+
+class ReleaseError(Exception):
+    """A problem that must fail the action rather than look like "nothing to release"."""
+
+
+def git_tags(*args: str) -> set[str]:
     out = subprocess.run(
-        ["git", "tag"], check=True, text=True, capture_output=True
+        ["git", "tag", *args], check=True, text=True, capture_output=True
     ).stdout
     return {line for line in out.splitlines() if line}
 
 
-def latest_tag() -> str:
+def version_tag_pattern(settings: dict[str, Any]) -> re.Pattern[str]:
+    """The tags cocogitto itself reads as versions (its `Tag::from_str`).
+
+    Anything else, such as a `nightly` or floating `v1` tag, says nothing about
+    what has been released.
+    """
+    prefix = f"(?:{re.escape(settings.get('tag_prefix', ''))})?"
+    separator = re.escape(settings.get("monorepo_version_separator", "-"))
+    packages = "|".join(re.escape(name) for name in monorepo_packages(settings))
+    package = f"(?:(?:{packages}){separator})?" if packages else ""
+    return re.compile(f"{package}{prefix}{_SEMVER}")
+
+
+def version_tags(settings: dict[str, Any], *args: str) -> set[str]:
+    pattern = version_tag_pattern(settings)
+    return {tag for tag in git_tags(*args) if pattern.fullmatch(tag)}
+
+
+def latest_version_tag(settings: dict[str, Any]) -> str | None:
+    """The version tag nearest to HEAD, or None when the repo has none at all."""
+    reachable = version_tags(settings, "--merged", "HEAD")
+    if not reachable:
+        if version_tags(settings):
+            raise ReleaseError(
+                "the repo has version tags, but none is reachable from HEAD"
+            )
+        return None
+    # Tag names can't contain glob characters, so each pattern is an exact name.
+    matches = [f"--match={tag}" for tag in sorted(reachable)]
     return subprocess.run(
-        ["git", "describe", "--tags", "--abbrev=0"],
+        ["git", "describe", "--tags", "--abbrev=0", *matches],
         check=True,
         text=True,
         capture_output=True,
     ).stdout.strip()
 
 
+def require_full_history() -> None:
+    # Without its tags, an already released repo looks like it has no release.
+    shallow = subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"],
+        check=True,
+        text=True,
+        capture_output=True,
+    ).stdout.strip()
+    if shallow == "true":
+        raise ReleaseError(
+            "shallow clone: check out with fetch-depth: 0, cog-bump needs the "
+            "full history and tags"
+        )
+
+
 def bump_arg(bump: str) -> str:
-    return "--auto" if bump == "auto" else f"--{bump}"
+    if bump not in _BUMPS:
+        raise ReleaseError(f"invalid bump {bump!r}: use one of {', '.join(_BUMPS)}")
+    return f"--{bump}"
 
 
-def is_monorepo(config: str) -> bool:
+def load_settings(config: str) -> dict[str, Any]:
+    # cocogitto silently uses its own defaults (no tag prefix, bump commit) when
+    # the file is missing.
+    path = resolved_config(config)
     try:
-        with Path(resolved_config(config)).open("rb") as fh:
-            data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError):
-        return False
-    return "packages" in data or "packages" in data.get("monorepo", {})
+        with Path(path).open("rb") as fh:
+            return tomllib.load(fh)
+    except (OSError, ValueError) as err:
+        raise ReleaseError(f"can't read config {path}: {err}") from err
 
 
-def effective_bump_arg(bump: str, config: str, first_release: bool) -> str:
+def monorepo_packages(settings: dict[str, Any]) -> list[str]:
+    return list(settings.get("monorepo", {}).get("packages", {}))
+
+
+def effective_bump_arg(bump: str, monorepo: bool, first_release: bool) -> str:
     # From 0.0.0, --auto gives 0.0.1 for fix-only history and no release at
     # all for chore-only history, so a repo's first release is pinned to 0.1.0.
     # A monorepo keeps --auto: it tags each package on its own.
-    if bump == "auto" and first_release and not is_monorepo(config):
+    if bump == "auto" and first_release and not monorepo:
         return "--minor"
     return bump_arg(bump)
 
@@ -93,9 +159,10 @@ _GITHUB_MERGE_SUBJECT = re.compile(
 _RECORD = "\x1e"
 
 
-def commit_messages(revision_range: str) -> list[str]:
+def commit_messages(revision_range: str, no_merges: bool) -> list[str]:
+    merges = ["--no-merges"] if no_merges else []
     out = subprocess.run(
-        ["git", "log", "--reverse", f"--format=%B{_RECORD}", revision_range],
+        ["git", "log", "--reverse", *merges, f"--format=%B{_RECORD}", revision_range],
         check=True,
         text=True,
         capture_output=True,
@@ -131,19 +198,23 @@ def verify_messages(config: str, messages: list[str]) -> bool:
     return ok
 
 
-def run_check(config: str) -> bool:
+def run_check(config: str, settings: dict[str, Any], latest: str | None) -> bool:
     cmd = ["cog", "--config", resolved_config(config), "check"]
     # An explicit range rather than `--from-latest-tag`, which ignores monorepo
     # package tags. With no tag yet, a repo's first release checks its whole
     # history instead.
-    if git_tags():
-        revision_range = f"{latest_tag()}..HEAD"
+    if latest:
+        revision_range = f"{latest}..HEAD"
         cmd.append(revision_range)
         scope = "since latest tag"
     else:
         revision_range = "HEAD"
         scope = "in full history (no tags yet)"
-    messages = commit_messages(revision_range)
+    # `cog verify` sees only the message, so leave out real merges here when the
+    # config has `cog check` ignore them.
+    messages = commit_messages(
+        revision_range, no_merges=settings.get("ignore_merge_commits", False)
+    )
     skipped = [m for m in messages if is_github_merge(m)]
     if skipped:
         # `cog check` takes a range, not a list, so verify the rest one by one.
@@ -167,9 +238,10 @@ def run_check(config: str) -> bool:
 def run_cog(config: str, arg: str) -> None:
     cmd = ["cog", "--config", resolved_config(config), "bump", arg]
     print(f"cog-bump: running: {' '.join(cmd)}")
-    # cocogitto exits non-zero when there is nothing to release; the tag diff,
-    # not the exit code, tells us what actually happened.
-    subprocess.run(cmd, check=False)
+    # cocogitto exits 0 when there is nothing to release, so non-zero is an error.
+    code = subprocess.run(cmd, check=False).returncode
+    if code != 0:
+        raise ReleaseError(f"cog bump failed (exit {code}, see above); nothing pushed")
 
 
 _AUTHORS_SUFFIX = re.compile(r"^(?P<head>.* - \([0-9a-f]+\) - )(?P<authors>.+)$")
@@ -201,66 +273,133 @@ def write_output(name: str, value: str) -> None:
         fh.write(f"{name}<<{_OUTPUT_DELIMITER}\n{value}\n{_OUTPUT_DELIMITER}\n")
 
 
-def notice(message: str) -> None:
-    """Annotate the workflow run, so the result shows without opening the log."""
-    print(f"::notice title=cog-bump::{message}")
+def summary(icon: str, result: str, details: str = "") -> None:
+    """Add the result to the job summary, in the style hugoh/gh-workflows uses."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    text = f"## {icon} cog-bump: {result}\n"
+    if details:
+        text += f"\n{details}\n"
+    with Path(path).open("a", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def server_url() -> str:
+    return os.environ.get("GITHUB_SERVER_URL") or "https://github.com"
+
+
+def summarize_release(tags: list[str], pushed: bool) -> None:
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if pushed and repo:
+        url = f"{server_url()}/{repo}/releases/tag"
+        shown = [f"[{tag}]({url}/{tag})" for tag in tags]
+    else:
+        shown = [f"`{tag}`" for tag in tags]
+    suffix = "" if pushed else " (not pushed)"
+    if len(shown) == 1:
+        summary("✅", f"{shown[0]}{suffix}")
+    else:
+        bullets = "\n".join(f"- {tag}" for tag in shown)
+        summary("✅", f"{len(shown)} new versions{suffix}", bullets)
+
+
+def push_auth_env(token: str, server: str) -> dict[str, str]:
+    """Git config, as environment, that authenticates one command with `token`.
+
+    This keeps the token out of .git/config and the process arguments. The
+    empty value first drops any header actions/checkout persisted, which git
+    would otherwise send instead of this token.
+    """
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    env = dict(os.environ)
+    count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for value in ("", f"AUTHORIZATION: basic {basic}"):
+        env[f"GIT_CONFIG_KEY_{count}"] = f"http.{server}/.extraheader"
+        env[f"GIT_CONFIG_VALUE_{count}"] = value
+        count += 1
+    env["GIT_CONFIG_COUNT"] = str(count)
+    return env
 
 
 def push_tags(tags: list[str], token: str) -> None:
     repo = os.environ.get("GITHUB_REPOSITORY", "")
+    remote, env = "origin", None
     if token and repo:
-        subprocess.run(
-            [
-                "git",
-                "remote",
-                "set-url",
-                "origin",
-                f"https://x-access-token:{token}@github.com/{repo}",
-            ],
-            check=True,
-        )
-    for tag in tags:
-        subprocess.run(["git", "push", "origin", f"refs/tags/{tag}"], check=True)
+        server = server_url()
+        remote, env = f"{server}/{repo}", push_auth_env(token, server)
+    # All or nothing: with only some tags pushed, a re-run would take HEAD as
+    # released and never push the others.
+    refs = [f"refs/tags/{tag}" for tag in tags]
+    code = subprocess.run(
+        ["git", "push", "--atomic", remote, *refs], check=False, env=env
+    ).returncode
+    if code != 0:
+        raise ReleaseError(f"pushing {', '.join(tags)} failed (see above)")
 
 
-def main() -> int:
-    bump = os.environ.get("BUMP", "auto")
+def nothing_to_release(reason: str = "") -> int:
+    print(f"cog-bump: nothing to release{reason}")
+    summary("✅", f"nothing to release{reason}")
+    for name in ("tag", "tags", "notes"):
+        write_output(name, "")
+    return 0
+
+
+def release() -> int:
+    bump = os.environ.get("BUMP") or "auto"
     config = os.environ.get("CONFIG", "")
     push = os.environ.get("PUSH", "true") == "true"
     token = os.environ.get("GH_TOKEN", "")
 
-    if not run_check(config):
-        print(
-            "cog-bump: fix the commit message(s) above with a correctly-formatted "
-            "follow-up commit and push again; nothing was released",
-            file=sys.stderr,
+    bump_arg(bump)  # reject a bad value before doing anything
+    settings = load_settings(config)
+    monorepo = bool(monorepo_packages(settings))
+    require_full_history()
+
+    # With no commit since the latest tag, `cog bump --auto` releases the
+    # already released commits again. An explicit level is a request for a new
+    # version even so (e.g. to promote v0.9.0 to v1.0.0).
+    released = version_tags(settings, "--contains", "HEAD")
+    if bump == "auto" and released:
+        return nothing_to_release(f": HEAD is already in {', '.join(sorted(released))}")
+
+    latest = latest_version_tag(settings)
+    if not run_check(config, settings, latest):
+        raise ReleaseError(
+            "invalid commit message(s), nothing was released. A follow-up commit "
+            "can't fix them: reword them, or tag this release by hand so that "
+            "later checks start after them"
         )
-        return 1
 
     before = git_tags()
-    run_cog(config, effective_bump_arg(bump, config, first_release=not before))
+    run_cog(config, effective_bump_arg(bump, monorepo, first_release=latest is None))
     new_tags = sorted(git_tags() - before)
 
     if not new_tags:
-        notice("nothing to release")
-        write_output("tag", "")
-        write_output("tags", "")
-        write_output("notes", "")
-        return 0
+        return nothing_to_release()
 
     print(f"cog-bump: created {', '.join(new_tags)}")
     write_output("tag", new_tags[0])
     write_output("tags", "\n".join(new_tags))
     # cocogitto's monorepo changelog isn't filtered by package, so a monorepo
     # builds its own notes (e.g. git-cliff --include-path).
-    notes = "" if is_monorepo(config) else changelog(config, new_tags[0])
+    notes = "" if monorepo else changelog(config, new_tags[0])
     write_output("notes", notes)
 
     if push:
         push_tags(new_tags, token)
-    suffix = "" if push else " (not pushed)"
-    notice(f"new version: {', '.join(new_tags)}{suffix}")
+    summarize_release(new_tags, pushed=push)
     return 0
+
+
+def main() -> int:
+    try:
+        return release()
+    except ReleaseError as err:
+        print(f"::error title=cog-bump::{err}")
+        summary("❌", "failed", str(err))
+        return 1
 
 
 if __name__ == "__main__":

@@ -1,12 +1,27 @@
 from __future__ import annotations
 
+import base64
+import http.server
 import subprocess
+import threading
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
 import cog_bump
 from tests.conftest import git
+
+MONOREPO = """\
+disable_changelog = true
+disable_bump_commit = true
+generate_mono_repository_global_tag = false
+monorepo_version_separator = "-v"
+
+[monorepo.packages]
+asyncgh = { path = "asyncgh" }
+repokit = { path = "repokit" }
+"""
 
 
 def read_outputs(path: Path) -> dict[str, str]:
@@ -32,6 +47,16 @@ def github_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path.touch()
     monkeypatch.setenv("GITHUB_OUTPUT", str(path))
     return path
+
+
+def _sub_config(repo: Path) -> str:
+    (repo / "sub").mkdir()
+    (repo / "sub/cog.toml").write_text('tag_prefix = "v"\n')
+    return "sub/cog.toml"
+
+
+def _commit(repo: Path, message: str) -> None:
+    git("commit", "-q", "--allow-empty", "-m", message, cwd=repo)
 
 
 @pytest.mark.parametrize(
@@ -85,7 +110,7 @@ def test_changelog_uses_first_tag_and_config(
     monkeypatch.setenv("COG_FAKE_CHANGELOG_ARGV", str(argv))
     monkeypatch.setenv("COG_FAKE_TAGS", "repokit-v0.3.0,asyncgh-v0.6.0")
     monkeypatch.setenv("PUSH", "false")
-    monkeypatch.setenv("CONFIG", "sub/cog.toml")
+    monkeypatch.setenv("CONFIG", _sub_config(repo))
 
     assert cog_bump.main() == 0
 
@@ -154,11 +179,12 @@ def test_config_is_passed_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     git("tag", "v0.9.0", cwd=repo)
+    _commit(repo, "feat: next")
     argv = tmp_path / "argv"
     monkeypatch.setenv("COG_FAKE_ARGV", str(argv))
     monkeypatch.setenv("COG_FAKE_TAGS", "v1.0.0")
     monkeypatch.setenv("PUSH", "false")
-    monkeypatch.setenv("CONFIG", "sub/cog.toml")
+    monkeypatch.setenv("CONFIG", _sub_config(repo))
 
     cog_bump.main()
 
@@ -173,6 +199,7 @@ def test_no_config_uses_bundled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     git("tag", "v0.9.0", cwd=repo)
+    _commit(repo, "feat: next")
     argv = tmp_path / "argv"
     monkeypatch.setenv("COG_FAKE_ARGV", str(argv))
     monkeypatch.setenv("COG_FAKE_TAGS", "v1.0.0")
@@ -210,11 +237,12 @@ def test_check_passes_config_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     git("tag", "v0.9.0", cwd=repo)
+    _commit(repo, "feat: next")
     check_argv = tmp_path / "check_argv"
     monkeypatch.setenv("COG_FAKE_CHECK_ARGV", str(check_argv))
     monkeypatch.setenv("COG_FAKE_TAGS", "v1.0.0")
     monkeypatch.setenv("PUSH", "false")
-    monkeypatch.setenv("CONFIG", "sub/cog.toml")
+    monkeypatch.setenv("CONFIG", _sub_config(repo))
 
     assert cog_bump.main() == 0
 
@@ -236,6 +264,10 @@ def test_check_range_starts_at_package_tag(
     # A monorepo has only `<package>-v<version>` tags, which `cog check
     # --from-latest-tag` doesn't count: it fails with "unable to get any tag".
     git("tag", "asyncgh-v0.5.0", cwd=repo)
+    _commit(repo, "feat: next")
+    config = tmp_path / "cog.toml"
+    config.write_text(MONOREPO)
+    monkeypatch.setenv("CONFIG", str(config))
     check_argv = tmp_path / "check_argv"
     monkeypatch.setenv("COG_FAKE_CHECK_ARGV", str(check_argv))
     monkeypatch.setenv("PUSH", "false")
@@ -267,10 +299,6 @@ def test_check_covers_full_history_when_untagged(
         "check",
     ]
     assert read_outputs(github_output)["tag"] == "v0.1.0"
-
-
-def _commit(repo: Path, message: str) -> None:
-    git("commit", "-q", "--allow-empty", "-m", message, cwd=repo)
 
 
 def _verified(log: Path) -> list[str]:
@@ -468,19 +496,16 @@ def test_explicit_bump_is_kept_on_first_release(
     assert argv.read_text().split()[-2:] == ["bump", "--major"]
 
 
-@pytest.mark.parametrize("table", ["packages", "monorepo.packages"])
 def test_monorepo_first_release_stays_auto(
-    table: str,
     repo: Path,
     fake_cog: Path,
     github_output: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A monorepo config ([packages] before cocogitto 7, [monorepo.packages]
-    # since) tags each package on its own; --auto decides which.
+    # A monorepo config tags each package on its own; --auto decides which.
     config = tmp_path / "cog.toml"
-    config.write_text(f'[{table}]\nasyncgh = {{ path = "asyncgh" }}\n')
+    config.write_text(MONOREPO)
     argv = _bump_argv(tmp_path, monkeypatch)
     monkeypatch.setenv("CONFIG", str(config))
 
@@ -554,31 +579,74 @@ def test_notes_list_each_author_once(
     )
 
 
+@pytest.fixture
+def step_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "step_summary"
+    path.touch()
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(path))
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "me/repo")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    return path
+
+
+RELEASES = "https://github.com/me/repo/releases/tag"
+
+
 @pytest.mark.parametrize(
-    ("tags", "expected"),
+    ("tags", "push", "expected"),
     [
-        ("", "::notice title=cog-bump::nothing to release"),
-        ("v1.3.0", "::notice title=cog-bump::new version: v1.3.0 (not pushed)"),
+        ("", "true", "## ✅ cog-bump: nothing to release\n"),
+        ("v1.3.0", "true", f"## ✅ cog-bump: [v1.3.0]({RELEASES}/v1.3.0)\n"),
+        ("v1.3.0", "false", "## ✅ cog-bump: `v1.3.0` (not pushed)\n"),
+        (
+            "b-v0.3.0,a-v0.6.0",
+            "true",
+            (
+                "## ✅ cog-bump: 2 new versions\n\n"
+                f"- [a-v0.6.0]({RELEASES}/a-v0.6.0)\n"
+                f"- [b-v0.3.0]({RELEASES}/b-v0.3.0)\n"
+            ),
+        ),
     ],
 )
-def test_result_is_shown_as_a_notice(
+def test_result_is_in_the_job_summary(
     tags: str,
+    push: str,
     expected: str,
     repo: Path,
+    bare_remote: Path,
     fake_cog: Path,
-    github_output: Path,
+    step_summary: Path,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("PUSH", "false")
+    monkeypatch.setenv("PUSH", push)
     monkeypatch.setenv("COG_FAKE_TAGS", tags)
 
     assert cog_bump.main() == 0
 
-    assert expected in capsys.readouterr().out.splitlines()
+    assert step_summary.read_text() == expected
 
 
-def test_notice_follows_a_successful_push(
+def test_failure_is_in_the_job_summary(
+    repo: Path, fake_cog: Path, step_summary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COG_FAKE_BUMP_EXIT", "1")
+
+    assert cog_bump.main() == 1
+
+    assert step_summary.read_text() == (
+        "## ❌ cog-bump: failed\n\n"
+        "cog bump failed (exit 1, see above); nothing pushed\n"
+    )
+
+
+def _error(capsys: pytest.CaptureFixture[str]) -> str:
+    lines = capsys.readouterr().out.splitlines()
+    return next(line for line in lines if line.startswith("::error"))
+
+
+def test_a_failing_cog_bump_fails_the_action(
     repo: Path,
     bare_remote: Path,
     fake_cog: Path,
@@ -586,12 +654,166 @@ def test_notice_follows_a_successful_push(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.delenv("GH_TOKEN", raising=False)
-    monkeypatch.setenv("COG_FAKE_TAGS", "asyncgh-v0.6.0,repokit-v0.3.0")
+    monkeypatch.setenv("COG_FAKE_TAGS", "v0.1.0")
+    monkeypatch.setenv("COG_FAKE_BUMP_EXIT", "101")
 
-    assert cog_bump.main() == 0
+    assert cog_bump.main() == 1
 
-    assert (
-        "::notice title=cog-bump::new version: asyncgh-v0.6.0, repokit-v0.3.0"
-        in capsys.readouterr().out.splitlines()
-    )
+    assert "cog bump failed (exit 101" in _error(capsys)
+    assert _remote_tags(bare_remote) == []
+    assert github_output.read_text() == ""
+
+
+def _remote_tags(remote: Path) -> list[str]:
+    return subprocess.run(
+        ["git", "tag"], cwd=remote, check=True, text=True, capture_output=True
+    ).stdout.split()
+
+
+def test_invalid_bump_is_rejected(
+    repo: Path,
+    fake_cog: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("BUMP", "Minor")
+    monkeypatch.setenv("COG_FAKE_TAGS", "v0.1.0")
+
+    assert cog_bump.main() == 1
+
+    assert "invalid bump 'Minor'" in _error(capsys)
+    assert cog_bump.git_tags() == set()
+
+
+@pytest.mark.parametrize("content", [None, "not toml"])
+def test_unreadable_config_is_rejected(
+    content: str | None,
+    repo: Path,
+    fake_cog: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = tmp_path / "nope.toml"
+    if content is not None:
+        config.write_text(content)
+    monkeypatch.setenv("CONFIG", str(config))
+    monkeypatch.setenv("COG_FAKE_TAGS", "0.1.0")
+
+    assert cog_bump.main() == 1
+
+    assert "can't read config" in _error(capsys)
+    assert cog_bump.git_tags() == set()
+
+
+def test_shallow_clone_is_rejected(
+    repo: Path,
+    fake_cog: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    git("tag", "v1.0.0", cwd=repo)
+    _commit(repo, "fix: b")
+    clone = tmp_path / "clone"
+    git("clone", "-q", "--depth=1", f"file://{repo}", str(clone), cwd=tmp_path)
+    monkeypatch.chdir(clone)
+    monkeypatch.setenv("COG_FAKE_TAGS", "v0.1.0")
+
+    assert cog_bump.main() == 1
+
+    assert "fetch-depth: 0" in _error(capsys)
+    assert cog_bump.git_tags() == set()
+
+
+def test_version_tags_elsewhere_only_is_an_error(
+    repo: Path, fake_cog: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git("checkout", "-q", "-b", "other", cwd=repo)
+    _commit(repo, "feat: other")
+    git("tag", "v5.0.0", cwd=repo)
+    git("checkout", "-q", "main", cwd=repo)
+    _commit(repo, "feat: here")
+
+    assert cog_bump.main() == 1
+
+    assert "none is reachable from HEAD" in _error(capsys)
+
+
+@pytest.mark.parametrize(
+    ("settings", "tag", "expected"),
+    [
+        ({"tag_prefix": "v"}, "v1.2.3", True),
+        ({"tag_prefix": "v"}, "v1.2.3-rc.1+b5", True),
+        ({"tag_prefix": "v"}, "1.2.3", True),
+        ({"tag_prefix": "v"}, "v1", False),
+        ({"tag_prefix": "v"}, "nightly", False),
+        ({"tag_prefix": "v"}, "pkg-v1.2.3", False),
+        ({}, "v1.2.3", False),
+        ({"monorepo": {"packages": {"pkg": {}}}}, "pkg-1.2.3", True),
+        ({"monorepo": {"packages": {"pkg": {}}}}, "1.2.3", True),
+        ({"monorepo": {"packages": {"pkg": {}}}}, "other-1.2.3", False),
+    ],
+)
+def test_version_tag_pattern(
+    settings: dict[str, object], tag: str, expected: bool
+) -> None:
+    pattern = cog_bump.version_tag_pattern(settings)
+    assert bool(pattern.fullmatch(tag)) is expected
+
+
+class _GitServer(http.server.BaseHTTPRequestHandler):
+    """Records the Authorization headers git sends, then refuses the push."""
+
+    seen: ClassVar[list[list[str]]] = []
+
+    def do_GET(self) -> None:
+        self.seen.append(self.headers.get_all("Authorization") or [])
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def test_push_uses_only_the_given_token_and_does_not_store_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git("tag", "v0.1.0", cwd=repo)
+    _GitServer.seen.clear()
+    server = http.server.HTTPServer(("127.0.0.1", 0), _GitServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    # What actions/checkout leaves behind unless persist-credentials is false.
+    git("config", f"http.{url}/.extraheader", "AUTHORIZATION: basic old", cwd=repo)
+    monkeypatch.setenv("GITHUB_SERVER_URL", url)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "me/repo")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+
+    try:
+        with pytest.raises(cog_bump.ReleaseError, match=r"pushing v0\.1\.0 failed"):
+            cog_bump.push_tags(["v0.1.0"], "s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    basic = base64.b64encode(b"x-access-token:s3cret").decode()
+    assert _GitServer.seen
+    assert all(headers == [f"basic {basic}"] for headers in _GitServer.seen)
+    config = (repo / ".git/config").read_text()
+    assert "s3cret" not in config
+    assert basic not in config
+
+
+def test_push_is_all_or_nothing(repo: Path, bare_remote: Path) -> None:
+    git("tag", "a-v0.1.0", cwd=repo)
+    git("push", "-q", "origin", "a-v0.1.0", cwd=repo)
+    _commit(repo, "feat: next")
+    git("tag", "-f", "a-v0.1.0", cwd=repo)
+    git("tag", "b-v0.1.0", cwd=repo)
+
+    with pytest.raises(cog_bump.ReleaseError):
+        cog_bump.push_tags(["a-v0.1.0", "b-v0.1.0"], "")
+
+    assert _remote_tags(bare_remote) == ["a-v0.1.0"]

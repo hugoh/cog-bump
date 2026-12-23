@@ -11,6 +11,8 @@ biome = "2.6.8"
 tombi = "1.11.3"
 ruff = "0.17.6"
 ty = "0.0.107"
+# Same version as cocogitto-action installs in action.yml.
+cocogitto = "7.0.0"
 "github:owenlamont/ryl" = "0.30.0"
 "github:tj-actions/auto-doc" = "3.6.0"
 

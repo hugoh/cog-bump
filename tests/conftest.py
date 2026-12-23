@@ -14,6 +14,12 @@ def git(*args: str, cwd: Path) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
+@pytest.fixture(autouse=True)
+def no_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the tests out of the real job summary when they run in CI."""
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "repo"
@@ -45,8 +51,8 @@ def fake_cog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     message starts with "bad". `check` exits ``COG_FAKE_CHECK_EXIT`` (default 0) and records its argv to
     ``COG_FAKE_CHECK_ARGV``. `bump` creates the tags in ``COG_FAKE_TAGS``
     (comma-separated), records its argv to ``COG_FAKE_ARGV``, and exits
-    non-zero when it made no tag, like cocogitto does when there is nothing
-    to release. `changelog` records its argv to ``COG_FAKE_CHANGELOG_ARGV``
+    ``COG_FAKE_BUMP_EXIT`` (default 0, which cocogitto also uses when there is
+    nothing to release). `changelog` records its argv to ``COG_FAKE_CHANGELOG_ARGV``
     and prints ``COG_FAKE_CHANGELOG`` (default empty)."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -79,12 +85,11 @@ def fake_cog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
           exit 0
         fi
         [ -n "${COG_FAKE_ARGV:-}" ] && printf '%s ' "$@" > "$COG_FAKE_ARGV"
-        made=0
         IFS=',' read -ra tags <<< "${COG_FAKE_TAGS:-}"
         for t in "${tags[@]}"; do
-          if [ -n "$t" ]; then git tag "$t"; made=1; fi
+          if [ -n "$t" ]; then git tag "$t"; fi
         done
-        [ "$made" = 1 ] || exit 1
+        exit "${COG_FAKE_BUMP_EXIT:-0}"
         """)
     )
     cog.chmod(0o755)

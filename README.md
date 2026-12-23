@@ -5,23 +5,39 @@ using the bundled fleet `cog.toml` (`tag_prefix = "v"`, `disable_changelog`,
 `disable_bump_commit` → tag-only: no commit, no `CHANGELOG.md`), then pushes the
 new tag(s) by default. The `tag` / `tags` outputs are what cocogitto created, or
 empty when nothing was releasable.
-The result (the new tags, or "nothing to release") also shows as a notice on
-the workflow run's summary page.
+The result is also written as Markdown to the job summary: 🚀 for new tags, 💤 for
+nothing to release, ❌ for an error.
 
-Expects the repo already checked out with full history (`fetch-depth: 0`).
+Expects the repo already checked out with full history (`fetch-depth: 0`),
+and fails on a shallow clone: without its tags, a released repo would look like
+one with no release yet.
+
+An error (an invalid `bump`, a missing or unreadable `config`, uncommitted files,
+a failing hook) fails the action; only a genuine "nothing to release" succeeds
+without a tag.
+
+With `bump: auto`, a commit that a version tag already contains is not released
+again, so re-running a job is safe. An explicit `patch`, `minor` or `major`
+creates a new version even so, for example to promote `v0.9.0` to `v1.0.0`, but
+not in a re-run, which would repeat it: start a new run instead.
+
+If a later step fails after the tag was pushed, a re-run creates no tag, but
+`existing-tag` / `existing-tags` report the version tags on `HEAD`. Use them to
+create a GitHub Release that is still missing.
 
 Before bumping, `cog check <latest-tag>..HEAD` validates every commit since the
-latest tag (any tag, including monorepo package tags, which `--from-latest-tag`
-ignores) against Conventional Commits. `cog bump` otherwise just silently drops
+latest version tag (including monorepo package tags, which `--from-latest-tag`
+ignores, but not other tags such as `nightly` or a floating `v1`) against
+Conventional Commits. `cog bump` otherwise just silently drops
 a commit it can't parse from the version calculation — which can under-bump a
 release (e.g. a mistyped `BREAKING CHANGE:` footer shipping as a patch) — so an
-invalid commit message fails the action instead: no tag, no push. Recover by
-pushing a correctly-formatted follow-up commit (an empty `fix!:`/`feat:` commit
-works, since `disable_changelog` means there's no changelog entry to look at),
-or by computing/pushing the tag yourself and having the calling workflow create
-the release from that tag directly, bypassing this action. In a repo with no tag
-yet, `cog check` validates the whole history instead, so a new repo can cut its
-first release.
+invalid commit message fails the action instead: no tag, no push. A
+follow-up commit can't fix this, since the invalid one stays in the range.
+Recover by rewording the commit, or by computing and pushing a version tag on
+`HEAD` yourself: later checks start from that tag. The calling workflow can
+create the release from that tag directly, bypassing this action. In a repo with
+no version tag yet, `cog check` validates the whole history instead, so a new
+repo can cut its first release.
 
 Commits whose subject is one of GitHub's own `Merge pull request ...` or
 `Merge branch ...` subjects are skipped. A squash or rebase merge can keep such
@@ -30,7 +46,7 @@ a subject on an ordinary single-parent commit, which cocogitto's
 fix it. When one is in the range, the other commits are checked one by one with
 `cog verify` instead of one `cog check` call.
 
-A repo's first release (no tags yet) is always `v0.1.0` with `bump: auto`,
+A repo's first release (no version tags yet) is always `v0.1.0` with `bump: auto`,
 whatever the commit types: from 0.0.0, cocogitto would otherwise release
 `fix:`-only history as 0.0.1 and `chore:`-only history not at all. An explicit
 `bump` still wins (`major` gives 1.0.0), and a monorepo `config:` keeps
@@ -53,11 +69,13 @@ whatever the commit types: from 0.0.0, cocogitto would otherwise release
 
 <!-- AUTO-DOC-OUTPUT:START - Do not remove or modify this section -->
 
-| OUTPUT |                                                                                                          DESCRIPTION                                                                                                          |
-|--------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| notes  | `cog changelog --at <tag>` output for the first created tag, grouped by conventional commit type. Empty when nothing was releasable, and always empty for a monorepo config: cocogitto's changelog isn't filtered by package. |
-|  tag   |                                                                               First tag cocogitto created, or empty when nothing was releasable                                                                               |
-|  tags  |                                                   All tags cocogitto created (newline-separated), empty when none. A monorepo `cog bump --auto` can create several at once.                                                   |
+|    OUTPUT     |                                                                                                          DESCRIPTION                                                                                                          |
+|---------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| existing-tag  |                                          Highest version tag already on HEAD when no tag was created, or empty. Lets a re-run finish a release that failed after the tag was pushed.                                          |
+| existing-tags |                                                          All version tags already on HEAD (newline-separated) when no tag was created. Use this one for a monorepo.                                                           |
+|     notes     | `cog changelog --at <tag>` output for the first created tag, grouped by conventional commit type. Empty when nothing was releasable, and always empty for a monorepo config: cocogitto's changelog isn't filtered by package. |
+|      tag      |                                                                               First tag cocogitto created, or empty when nothing was releasable                                                                               |
+|     tags      |                                                   All tags cocogitto created (newline-separated), empty when none. A monorepo `cog bump --auto` can create several at once.                                                   |
 
 <!-- AUTO-DOC-OUTPUT:END -->
 
@@ -83,12 +101,31 @@ jobs:
 ## Monorepo
 
 Pass `config:` pointing at a repo `cog.toml` with a `[monorepo.packages]` table
-(cocogitto 7 schema — what `cocogitto-action@v4.2.0` installs; 6.x called it
-`[packages]`, which is still recognized). `cog bump --auto` then tags every
+(cocogitto 7 schema — what `cocogitto-action@v4.2.0` installs; it rejects the
+`[packages]` table of 6.x). `cog bump --auto` then tags every
 package whose files changed since its last tag, and `tags` carries them all.
 Keep `disable_bump_commit` so the release stays tag-only, and use
 `monorepo_version_separator = "-v"` (**not** `tag_prefix`, which would stack
 into `pkg-vv1.2.3`) for `pkg-v1.2.3` tags.
+
+Set `generate_mono_repository_global_tag = false` unless you want a repo-wide
+version too. By default cocogitto also creates a global tag such as `0.1.0`,
+which sorts before the package tags and so becomes the `tag` output.
+
+```toml
+disable_changelog = true
+disable_bump_commit = true
+ignore_merge_commits = true
+generate_mono_repository_global_tag = false
+monorepo_version_separator = "-v"
+
+[monorepo.packages]
+asyncgh = { path = "asyncgh" }
+repokit = { path = "repokit" }
+```
+
+Use `bump: auto` only: with an explicit `patch`, `minor` or `major`, cocogitto
+creates just the global tag, whatever that setting says, and no package tags.
 
 ```yaml
       - id: bump

@@ -5,8 +5,8 @@ using the bundled fleet `cog.toml` (`tag_prefix = "v"`, `disable_changelog`,
 `disable_bump_commit` → tag-only: no commit, no `CHANGELOG.md`), then pushes the
 new tag(s) by default. The `tag` / `tags` outputs are what cocogitto created, or
 empty when nothing was releasable.
-The result (the new tags, "nothing to release", or the error) is also written as
-Markdown to the job summary.
+The result is also written as Markdown to the job summary: 🚀 for new tags, 💤 for
+nothing to release, ❌ for an error.
 
 Expects the repo already checked out with full history (`fetch-depth: 0`),
 and fails on a shallow clone: without its tags, a released repo would look like

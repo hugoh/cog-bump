@@ -298,10 +298,10 @@ def summarize_release(tags: list[str], pushed: bool) -> None:
         shown = [f"`{tag}`" for tag in tags]
     suffix = "" if pushed else " (not pushed)"
     if len(shown) == 1:
-        summary("✅", f"{shown[0]}{suffix}")
+        summary("🚀", f"{shown[0]}{suffix}")
     else:
         bullets = "\n".join(f"- {tag}" for tag in shown)
-        summary("✅", f"{len(shown)} new versions{suffix}", bullets)
+        summary("🚀", f"{len(shown)} new versions{suffix}", bullets)
 
 
 def push_auth_env(token: str, server: str) -> dict[str, str]:
@@ -340,7 +340,7 @@ def push_tags(tags: list[str], token: str) -> None:
 
 def nothing_to_release(reason: str = "") -> int:
     print(f"cog-bump: nothing to release{reason}")
-    summary("✅", f"nothing to release{reason}")
+    summary("💤", f"nothing to release{reason}")
     for name in ("tag", "tags", "notes"):
         write_output(name, "")
     return 0

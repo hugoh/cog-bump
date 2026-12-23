@@ -596,14 +596,14 @@ RELEASES = "https://github.com/me/repo/releases/tag"
 @pytest.mark.parametrize(
     ("tags", "push", "expected"),
     [
-        ("", "true", "## ✅ cog-bump: nothing to release\n"),
-        ("v1.3.0", "true", f"## ✅ cog-bump: [v1.3.0]({RELEASES}/v1.3.0)\n"),
-        ("v1.3.0", "false", "## ✅ cog-bump: `v1.3.0` (not pushed)\n"),
+        ("", "true", "## 💤 cog-bump: nothing to release\n"),
+        ("v1.3.0", "true", f"## 🚀 cog-bump: [v1.3.0]({RELEASES}/v1.3.0)\n"),
+        ("v1.3.0", "false", "## 🚀 cog-bump: `v1.3.0` (not pushed)\n"),
         (
             "b-v0.3.0,a-v0.6.0",
             "true",
             (
-                "## ✅ cog-bump: 2 new versions\n\n"
+                "## 🚀 cog-bump: 2 new versions\n\n"
                 f"- [a-v0.6.0]({RELEASES}/a-v0.6.0)\n"
                 f"- [b-v0.3.0]({RELEASES}/b-v0.3.0)\n"
             ),

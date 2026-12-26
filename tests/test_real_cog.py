@@ -111,6 +111,57 @@ def test_rerun_still_releases_an_unreleased_commit(
     assert cog_bump.git_tags() == {"v0.1.0", "v0.2.0"}
 
 
+REQUEST = "Release-Bump: major"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        f"chore: b\n\n{REQUEST}",
+        f"feat!: b\n\nBody.\n\n{REQUEST}\nCo-Authored-By: A <a@example.com>",
+        f"feat: b (#1)\n\n* feat: b\n\n{REQUEST}\n\n* fix: c\n\nMore.",
+    ],
+)
+def test_a_commit_can_ask_for_a_major_bump_once(released: Path, message: str) -> None:
+    commit(released, message)
+    commit(released, "fix: later")  # not only the last commit counts
+    assert cog_bump.main() == 0
+    assert cog_bump.git_tags() == {"v0.1.0", "v1.0.0"}
+
+    commit(released, "fix: d")
+    assert cog_bump.main() == 0
+    assert cog_bump.git_tags() == {"v0.1.0", "v1.0.0", "v1.0.1"}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "feat!: b",
+        f"feat: b\n\nMentions `{REQUEST}` in a sentence.",
+        "feat: b\n\nRelease-Bump: majority",
+    ],
+)
+def test_nothing_else_leaves_0_x(released: Path, message: str) -> None:
+    commit(released, message)
+    assert cog_bump.main() == 0
+    assert cog_bump.git_tags() == {"v0.1.0", "v0.2.0"}
+
+
+def test_an_explicit_level_wins_over_a_request(
+    released: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(released, f"feat: b\n\n{REQUEST}")
+    monkeypatch.setenv("BUMP", "patch")
+    assert cog_bump.main() == 0
+    assert cog_bump.git_tags() == {"v0.1.0", "v0.1.1"}
+
+
+def test_a_first_release_can_be_1_0_0(repo: Path) -> None:
+    commit(repo, f"feat: init\n\n{REQUEST}", "--amend")
+    assert cog_bump.main() == 0
+    assert cog_bump.git_tags() == {"v1.0.0"}
+
+
 def test_untracked_file_is_an_error(released: Path) -> None:
     commit(released, "feat: b")
     (released / "stray").touch()
@@ -154,6 +205,6 @@ def test_monorepo(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert cog_bump.main() == 0
         assert cog_bump.git_tags() == first
 
-    change("fix: a", "a")
+    change(f"fix: a\n\n{REQUEST}", "a")  # ignored in a monorepo
     assert cog_bump.main() == 0
     assert cog_bump.git_tags() == first | {"a-v0.1.1"}

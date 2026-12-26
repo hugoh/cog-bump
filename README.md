@@ -25,6 +25,18 @@ If a later step fails after the tag was pushed, a re-run creates no tag, but
 `existing-tag` / `existing-tags` report the version tags on `HEAD`. Use them to
 create a GitHub Release that is still missing.
 
+`bump: auto` never takes a repo from `0.x` to `1.0.0`, even for a breaking change.
+To release a major version, put this on a line of its own in a commit message:
+
+```text
+Release-Bump: major
+```
+
+It applies with `bump: auto`, whatever the commit types, if any commit since the
+latest version tag has it, so it is used once. An explicit `patch`, `minor` or
+`major` wins, and a monorepo `config:` ignores it. A squash merge must keep the
+line in its message.
+
 Before bumping, `cog check <latest-tag>..HEAD` validates every commit since the
 latest version tag (including monorepo package tags, which `--from-latest-tag`
 ignores, but not other tags such as `nightly` or a floating `v1`) against
@@ -49,7 +61,7 @@ fix it. When one is in the range, the other commits are checked one by one with
 A repo's first release (no version tags yet) is always `v0.1.0` with `bump: auto`,
 whatever the commit types: from 0.0.0, cocogitto would otherwise release
 `fix:`-only history as 0.0.1 and `chore:`-only history not at all. An explicit
-`bump` still wins (`major` gives 1.0.0), and a monorepo `config:` keeps
+`bump` or a `Release-Bump: major` line still wins (`major` gives 1.0.0), and a monorepo `config:` keeps
 `--auto`, since it tags each package on its own.
 
 ## Inputs

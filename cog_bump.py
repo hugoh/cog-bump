@@ -28,6 +28,10 @@ already contains is not released again; ``existing-tag`` and ``existing-tags``
 then report the version tags on HEAD itself, so that the caller can finish a
 release that failed after the push. With ``BUMP=auto``, a repo's first release is always 0.1.0, except for a monorepo
 config, which keeps ``--auto`` per package.
+
+With ``BUMP=auto``, a ``Release-Bump: major`` line in a commit message since the
+latest version tag forces a major bump, which is how a repo leaves 0.x: ``cog bump
+--auto`` never does. A monorepo config ignores it.
 """
 
 from __future__ import annotations
@@ -158,6 +162,18 @@ def effective_bump_arg(bump: str, monorepo: bool, first_release: bool) -> str:
     if bump == "auto" and first_release and not monorepo:
         return "--minor"
     return bump_arg(bump)
+
+
+# On a line of its own, but not only in the last paragraph: a squash merge joins
+# the messages of several commits, which leaves their trailers in the middle.
+_MAJOR_REQUEST = re.compile(r"^Release-Bump: major\s*$", re.MULTILINE)
+
+
+def major_requested(latest: str | None) -> bool:
+    """Whether a commit since the latest version tag asks for a major bump."""
+    revision_range = f"{latest}..HEAD" if latest else "HEAD"
+    messages = commit_messages(revision_range, no_merges=False)
+    return any(_MAJOR_REQUEST.search(message) for message in messages)
 
 
 def bundled_config() -> str:
@@ -396,6 +412,11 @@ def release() -> int:
             "can't fix them: reword them, or tag this release by hand so that "
             "later checks start after them"
         )
+
+    # `cog bump --major` would not bump a monorepo's packages.
+    if bump == "auto" and not monorepo and major_requested(latest):
+        print("cog-bump: a commit message asks for a major bump")
+        bump = "major"
 
     before = git_tags()
     run_cog(config, effective_bump_arg(bump, monorepo, first_release=latest is None))

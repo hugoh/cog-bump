@@ -668,6 +668,32 @@ def test_a_failing_cog_bump_fails_the_action(
     assert github_output.read_text() == ""
 
 
+def test_an_error_annotation_is_escaped(
+    repo: Path,
+    fake_cog: Path,
+    step_summary: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("CONFIG", "100%\r\nmissing.toml")
+
+    assert cog_bump.main() == 1
+
+    assert "can't read config 100%25%0D%0Amissing.toml: " in _error(capsys)
+    # Only workflow commands are unescaped, not the summary.
+    assert "%25" not in step_summary.read_text()
+
+
+def test_each_output_has_its_own_delimiter(github_output: Path) -> None:
+    cog_bump.write_output("notes", "one\ntwo")
+    first = github_output.read_text().splitlines()[0].removeprefix("notes<<")
+    # A value can't end its output early, even with a delimiter seen before.
+    value = f"before\n{first}\nafter"
+    cog_bump.write_output("tag", value)
+
+    assert read_outputs(github_output) == {"notes": "one\ntwo", "tag": value}
+
+
 def _remote_tags(remote: Path) -> list[str]:
     return subprocess.run(
         ["git", "tag"], cwd=remote, check=True, text=True, capture_output=True

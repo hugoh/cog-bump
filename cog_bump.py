@@ -42,11 +42,9 @@ import re
 import subprocess
 import sys
 import tomllib
+import uuid
 from pathlib import Path
 from typing import Any
-
-_OUTPUT_DELIMITER = "COG_BUMP_EOF"
-
 
 _BUMPS = ("auto", "patch", "minor", "major")
 _SEMVER = (
@@ -303,8 +301,15 @@ def write_output(name: str, value: str) -> None:
     path = os.environ.get("GITHUB_OUTPUT")
     if not path:
         return
+    # Random, so that no line of the value can end the output early.
+    delimiter = f"ghadelimiter_{uuid.uuid4().hex}"
     with Path(path).open("a", encoding="utf-8") as fh:
-        fh.write(f"{name}<<{_OUTPUT_DELIMITER}\n{value}\n{_OUTPUT_DELIMITER}\n")
+        fh.write(f"{name}<<{delimiter}\n{value}\n{delimiter}\n")
+
+
+def escape_command(message: str) -> str:
+    """Escape a workflow command's message, which would end at the first newline."""
+    return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 def summary(icon: str, result: str, details: str = "") -> None:
@@ -445,7 +450,7 @@ def main() -> int:
     try:
         return release()
     except ReleaseError as err:
-        print(f"::error title=cog-bump::{err}")
+        print(f"::error title=cog-bump::{escape_command(str(err))}")
         summary("❌", "failed", str(err))
         return 1
 
